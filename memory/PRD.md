@@ -53,13 +53,19 @@ Build a web and mobile-responsive Insurance Agent & Admin Portal with:
 - Health: renewal at 7/15/30 days before next_payment_date
 - Read status stored in read_notifications collection
 
+## Implemented (v1 Complete)
+- [x] Sample seed data: 3 agents, 15 customers, 10 life + 8 health policies via POST /api/seed (idempotent)
+- [x] Dashboard charts: Customers per Agent (BarChart) + Upcoming Payments 30d (AreaChart) — fully data-driven
+- [x] Notifications: 12 real alerts from seed data (7/15/30 day renewal thresholds)
+- [x] Agent password change modal
+- [x] Agent self-profile editing
+- [x] Print/PDF policy summary modal
+- [x] CSV export for reports
+
 ## Prioritized Backlog (P1/P2)
-- P1: Password change for agents
-- P1: Agent self-profile editing
 - P2: Bulk customer import (CSV upload)
 - P2: Email notifications via SendGrid
 - P2: Policy renewal history tracking
-- P2: Print/PDF export for individual policies
 - P3: Multi-language support (Hindi)
 - P3: Dark/light mode toggle
 
