@@ -270,6 +270,7 @@ async def login(request: LoginRequest, response: Response):
         raise HTTPException(status_code=403, detail="Account is deactivated")
     user_id = str(user["_id"])
     token = create_access_token(user_id, email)
+    # Keep cookie for backward compat but primary auth now uses Authorization header
     response.set_cookie(
         key="access_token", value=token,
         httponly=True, secure=False, samesite="lax",
@@ -277,6 +278,7 @@ async def login(request: LoginRequest, response: Response):
     )
     user["_id"] = user_id
     user.pop("password_hash", None)
+    user["token"] = token   # Include token in response for localStorage storage
     return user
 
 @api_router.post("/auth/logout")

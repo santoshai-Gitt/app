@@ -2,54 +2,63 @@ import React, { createContext, useContext, useState, useEffect, useRef } from 'r
 import axios from 'axios';
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
+const TOKEN_KEY = 'access_token';
 const AuthContext = createContext(null);
 
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(undefined);
-  // Keep a ref so the interceptor (which captures closure) always sees the current user
   const userRef = useRef(undefined);
 
-  useEffect(() => {
-    userRef.current = user;
-  }, [user]);
+  useEffect(() => { userRef.current = user; }, [user]);
 
   useEffect(() => {
-    // Initial session check
-    axios.get(`${API}/auth/me`, { withCredentials: true })
+    // Restore session from localStorage on page load
+    const stored = localStorage.getItem(TOKEN_KEY);
+    if (!stored) {
+      setUser(null);
+      return;
+    }
+    // Validate stored token with the server
+    axios.get(`${API}/auth/me`)
       .then(({ data }) => setUser(data))
-      .catch(() => setUser(null));
+      .catch(() => {
+        localStorage.removeItem(TOKEN_KEY);
+        setUser(null);
+      });
 
-    // Global 401 interceptor — only forces logout when user IS confirmed logged in.
-    // This prevents false redirects during the initial unauthenticated load.
-    const interceptor = axios.interceptors.response.use(
-      (response) => response,
-      (error) => {
-        if (error.response?.status === 401) {
-          const url = error.config?.url || '';
+    // 401 response interceptor — only fires when user IS confirmed logged in.
+    // Clears stored token and resets React state so ProtectedRoute redirects cleanly.
+    const respInterceptor = axios.interceptors.response.use(
+      (res) => res,
+      (err) => {
+        if (err.response?.status === 401) {
+          const url = err.config?.url || '';
           const isAuthEndpoint = url.includes('/auth/login') || url.includes('/auth/me');
-          // Only clear session if: not an auth endpoint AND user was confirmed logged in
           if (!isAuthEndpoint && userRef.current) {
-            setUser(null); // React Router's ProtectedRoute will handle redirect to /login
+            localStorage.removeItem(TOKEN_KEY);
+            setUser(null);
           }
         }
-        return Promise.reject(error);
+        return Promise.reject(err);
       }
     );
 
-    return () => axios.interceptors.response.eject(interceptor);
+    return () => axios.interceptors.response.eject(respInterceptor);
   }, []);
 
   const login = async (email, password) => {
-    const { data } = await axios.post(`${API}/auth/login`, { email, password }, { withCredentials: true });
+    const { data } = await axios.post(`${API}/auth/login`, { email, password });
+    if (data.token) {
+      localStorage.setItem(TOKEN_KEY, data.token);
+    }
     setUser(data);
     return data;
   };
 
   const logout = async () => {
-    try {
-      await axios.post(`${API}/auth/logout`, {}, { withCredentials: true });
-    } catch { /* ignore logout API errors */ }
+    localStorage.removeItem(TOKEN_KEY);
     setUser(null);
+    try { await axios.post(`${API}/auth/logout`); } catch { /* ignore */ }
   };
 
   return (
