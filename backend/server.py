@@ -796,6 +796,139 @@ async def mark_notification_read(notification_id: str, current_user: dict = Depe
     await db.read_notifications.update_one({"user_id": current_user["_id"], "notification_id": notification_id}, {"$set": {"user_id": current_user["_id"], "notification_id": notification_id, "read_at": datetime.now(timezone.utc).isoformat()}}, upsert=True)
     return {"message": "Notification marked as read"}
 
+# ── SEED ROUTE ────────────────────────────────────────────────
+@api_router.post("/seed")
+async def seed_sample_data():
+    """Populate DB with sample agents, customers, and policies. Idempotent — skips if already seeded."""
+    if await db.users.find_one({"email": "raj.sharma@insurance.com"}):
+        return {"message": "Sample data already exists. Skipped.", "skipped": True}
+
+    today = date.today()
+
+    def npd(days_ahead: int) -> str:
+        return (today + timedelta(days=days_ahead)).strftime("%Y-%m-%d")
+
+    # ── 3 Agents ──────────────────────────────────────────────
+    agents_raw = [
+        {"email": "raj.sharma@insurance.com", "first_name": "Raj", "last_name": "Sharma",
+         "mobile": "9876543210", "city": "Mumbai", "gender": "Male",
+         "dob": "1985-06-15", "address": "12, Andheri West", "pincode": "400053"},
+        {"email": "priya.patel@insurance.com", "first_name": "Priya", "last_name": "Patel",
+         "mobile": "9876543211", "city": "Ahmedabad", "gender": "Female",
+         "dob": "1990-03-22", "address": "45, Navrangpura", "pincode": "380009"},
+        {"email": "amit.verma@insurance.com", "first_name": "Amit", "last_name": "Verma",
+         "mobile": "9876543212", "city": "Delhi", "gender": "Male",
+         "dob": "1988-11-10", "address": "78, Saket", "pincode": "110017"},
+    ]
+    agent_ids = []
+    for a in agents_raw:
+        doc = {
+            "email": a["email"], "password_hash": hash_password("Agent@123"), "role": "agent",
+            "first_name": a["first_name"], "middle_name": None, "last_name": a["last_name"],
+            "mobile": a["mobile"], "city": a["city"], "gender": a["gender"], "dob": a["dob"],
+            "age": calculate_age(a["dob"]), "address": a["address"], "pincode": a["pincode"],
+            "is_active": True, "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        r = await db.users.insert_one(doc)
+        agent_ids.append(str(r.inserted_id))
+
+    # ── 15 Customers (5 per agent) ────────────────────────────
+    customers_raw = [
+        # Raj's customers
+        {"fn": "Vikram",  "ln": "Singh",     "mob": "9111234567", "email": "vikram.singh@gmail.com",   "city": "Mumbai",    "dob": "1982-04-10", "g": "Male",   "addr": "23, Bandra",          "pin": "400050"},
+        {"fn": "Sunita",  "ln": "Mehta",     "mob": "9111234568", "email": "sunita.mehta@gmail.com",   "city": "Mumbai",    "dob": "1975-09-20", "g": "Female", "addr": "56, Borivali",         "pin": "400091"},
+        {"fn": "Rahul",   "ln": "Joshi",     "mob": "9111234569", "email": None,                       "city": "Pune",      "dob": "1990-12-05", "g": "Male",   "addr": "11, Koregaon Park",   "pin": "411001"},
+        {"fn": "Anita",   "ln": "Desai",     "mob": "9111234570", "email": None,                       "city": "Mumbai",    "dob": "1968-07-14", "g": "Female", "addr": "88, Dadar",            "pin": "400028"},
+        {"fn": "Sanjay",  "ln": "Gupta",     "mob": "9111234571", "email": None,                       "city": "Thane",     "dob": "1979-02-28", "g": "Male",   "addr": "33, Ghodbunder Rd",   "pin": "400601"},
+        # Priya's customers
+        {"fn": "Kavya",   "ln": "Shah",      "mob": "9222345678", "email": "kavya.shah@gmail.com",     "city": "Ahmedabad", "dob": "1995-05-18", "g": "Female", "addr": "17, Vastrapur",        "pin": "380054"},
+        {"fn": "Nilesh",  "ln": "Patel",     "mob": "9222345679", "email": None,                       "city": "Surat",     "dob": "1983-08-30", "g": "Male",   "addr": "42, Vesu",             "pin": "395007"},
+        {"fn": "Hiral",   "ln": "Jain",      "mob": "9222345680", "email": None,                       "city": "Ahmedabad", "dob": "1970-11-25", "g": "Female", "addr": "9, Navrangpura",       "pin": "380009"},
+        {"fn": "Dhruv",   "ln": "Trivedi",   "mob": "9222345681", "email": None,                       "city": "Vadodara",  "dob": "1988-03-07", "g": "Male",   "addr": "22, Alkapuri",         "pin": "390007"},
+        {"fn": "Meera",   "ln": "Agarwal",   "mob": "9222345682", "email": None,                       "city": "Ahmedabad", "dob": "1992-06-15", "g": "Female", "addr": "55, Bodakdev",         "pin": "380054"},
+        # Amit's customers
+        {"fn": "Rohit",   "ln": "Kumar",     "mob": "9333456789", "email": "rohit.kumar@gmail.com",    "city": "Delhi",     "dob": "1985-01-20", "g": "Male",   "addr": "44, Lajpat Nagar",    "pin": "110024"},
+        {"fn": "Pooja",   "ln": "Sharma",    "mob": "9333456790", "email": None,                       "city": "Noida",     "dob": "1993-07-11", "g": "Female", "addr": "12, Sector 62",        "pin": "201309"},
+        {"fn": "Arjun",   "ln": "Malhotra",  "mob": "9333456791", "email": None,                       "city": "Delhi",     "dob": "1977-04-25", "g": "Male",   "addr": "78, Defence Colony",   "pin": "110024"},
+        {"fn": "Neha",    "ln": "Gupta",     "mob": "9333456792", "email": None,                       "city": "Gurgaon",   "dob": "1987-10-30", "g": "Female", "addr": "33, DLF Phase 2",      "pin": "122002"},
+        {"fn": "Deepak",  "ln": "Chaudhary", "mob": "9333456793", "email": None,                       "city": "Delhi",     "dob": "1965-12-15", "g": "Male",   "addr": "66, Rohini",           "pin": "110085"},
+    ]
+    customer_ids = []
+    for i, c in enumerate(customers_raw):
+        doc = {
+            "agent_id": agent_ids[i // 5], "first_name": c["fn"], "middle_name": None,
+            "last_name": c["ln"], "mobile": c["mob"], "email": c["email"],
+            "city": c["city"], "address": c["addr"], "pincode": c["pin"],
+            "dob": c["dob"], "age": calculate_age(c["dob"]), "gender": c["g"],
+            "reference": None, "notes": None, "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        r = await db.customers.insert_one(doc)
+        customer_ids.append(str(r.inserted_id))
+
+    # ── Life Policies (10) ────────────────────────────────────
+    life_raw = [
+        # customer_ids[0]=Vikram, [1]=Sunita, [2]=Rahul, [3]=Anita, [4]=Sanjay
+        # customer_ids[5]=Kavya, [6]=Nilesh, [10]=Rohit, [11]=Pooja, [12]=Arjun
+        {"cid": customer_ids[0],  "aid": agent_ids[0], "provider": "LIC",              "plan": "Jeevan Anand",         "pol": "LIC-001-2021", "start": "2021-01-07", "term": 20, "prem": 15000, "mode": "Monthly",    "mat": "2041-01-07", "sa": 1000000, "nom": "Sunita Singh",  "nom_dob": "1984-05-12", "nom_rel": "Spouse",  "npd_days": 7},
+        {"cid": customer_ids[1],  "aid": agent_ids[0], "provider": "HDFC Life",        "plan": "Sanchay Plus",          "pol": "HDFC-002-2020", "start": "2020-02-15", "term": 25, "prem": 28000, "mode": "Yearly",     "mat": "2045-02-15", "sa": 2500000, "nom": "Arun Mehta",    "nom_dob": "1973-11-08", "nom_rel": "Spouse",  "npd_days": 15},
+        {"cid": customer_ids[2],  "aid": agent_ids[0], "provider": "SBI Life",         "plan": "Smart Shield",          "pol": "SBI-003-2022",  "start": "2022-01-25", "term": 15, "prem": 9500,  "mode": "Monthly",    "mat": "2037-01-25", "sa": 750000,  "nom": "Rekha Joshi",   "nom_dob": "1962-03-17", "nom_rel": "Mother",  "npd_days": 25},
+        {"cid": customer_ids[3],  "aid": agent_ids[0], "provider": "LIC",              "plan": "Jeevan Labh",           "pol": "LIC-004-2019",  "start": "2019-03-10", "term": 16, "prem": 22000, "mode": "Quarterly",  "mat": "2035-03-10", "sa": 1500000, "nom": "Suresh Desai",  "nom_dob": "1966-08-25", "nom_rel": "Spouse",  "npd_days": 45},
+        {"cid": customer_ids[4],  "aid": agent_ids[0], "provider": "Max Life",         "plan": "Secure Returns Builder","pol": "MAX-005-2022",  "start": "2022-05-20", "term": 20, "prem": 18500, "mode": "Yearly",     "mat": "2042-05-20", "sa": 2000000, "nom": "Rekha Gupta",   "nom_dob": "1981-02-14", "nom_rel": "Spouse",  "npd_days": 60},
+        {"cid": customer_ids[5],  "aid": agent_ids[1], "provider": "LIC",              "plan": "Jeevan Umang",          "pol": "LIC-006-2023",  "start": "2023-02-10", "term": 30, "prem": 11000, "mode": "Monthly",    "mat": "2053-02-10", "sa": 1200000, "nom": "Dhara Shah",    "nom_dob": "1998-09-05", "nom_rel": "Sister",  "npd_days": 10},
+        {"cid": customer_ids[6],  "aid": agent_ids[1], "provider": "ICICI Prudential", "plan": "iProtect Smart",        "pol": "ICICI-007-2021","start": "2021-02-20", "term": 20, "prem": 32000, "mode": "Yearly",     "mat": "2041-02-20", "sa": 5000000, "nom": "Nisha Patel",   "nom_dob": "1985-07-20", "nom_rel": "Spouse",  "npd_days": 20},
+        {"cid": customer_ids[10], "aid": agent_ids[2], "provider": "LIC",              "plan": "New Endowment Plan",    "pol": "LIC-008-2020",  "start": "2020-02-05", "term": 20, "prem": 19000, "mode": "Quarterly",  "mat": "2040-02-05", "sa": 1800000, "nom": "Seema Kumar",   "nom_dob": "1988-04-30", "nom_rel": "Spouse",  "npd_days": 5},
+        {"cid": customer_ids[11], "aid": agent_ids[2], "provider": "HDFC Life",        "plan": "Click 2 Invest",        "pol": "HDFC-009-2023", "start": "2023-03-05", "term": 10, "prem": 25000, "mode": "Monthly",    "mat": "2033-03-05", "sa": 3000000, "nom": "Anand Sharma",  "nom_dob": "1991-12-11", "nom_rel": "Spouse",  "npd_days": 35},
+        {"cid": customer_ids[12], "aid": agent_ids[2], "provider": "Bajaj Allianz",    "plan": "iGain IV",              "pol": "BAJAJ-010-2019","start": "2019-04-25", "term": 20, "prem": 42000, "mode": "Yearly",     "mat": "2039-04-25", "sa": 4000000, "nom": "Sunita Malhotra","nom_dob": "1979-06-18","nom_rel": "Spouse",  "npd_days": 50},
+    ]
+    life_count = 0
+    for p in life_raw:
+        doc = {
+            "customer_id": p["cid"], "agent_id": p["aid"],
+            "provider": p["provider"], "plan_name": p["plan"], "policy_number": p["pol"],
+            "start_date": p["start"], "term": p["term"], "premium": p["prem"],
+            "payment_mode": p["mode"], "maturity_date": p["mat"],
+            "client_id": None, "sum_assured": p["sa"],
+            "nominee_name": p["nom"], "nominee_dob": p["nom_dob"], "nominee_relationship": p["nom_rel"],
+            "next_payment_date": npd(p["npd_days"]),
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        await db.life_policies.insert_one(doc)
+        life_count += 1
+
+    # ── Health Policies (8) ───────────────────────────────────
+    health_raw = [
+        {"cid": customer_ids[0],  "aid": agent_ids[0], "provider": "Star Health",     "plan": "Comprehensive",           "pol": "STAR-H001-2022", "start": "2022-02-12", "prem": 18000, "mode": "Yearly",      "ins_id": "SH20221234", "sa": 500000,  "type": "Individual",  "pan": "ABCPK1234F", "mob": "9111234567", "email": "vikram.singh@gmail.com",  "npd_days": 12},
+        {"cid": customer_ids[1],  "aid": agent_ids[0], "provider": "HDFC Ergo",       "plan": "Optima Restore",          "pol": "HDFC-H002-2021", "start": "2021-02-22", "prem": 24000, "mode": "Yearly",      "ins_id": "HE20215678", "sa": 1000000, "type": "Family",     "pan": "BCDPL2345G", "mob": "9111234568", "email": "sunita.mehta@gmail.com",  "npd_days": 22},
+        {"cid": customer_ids[5],  "aid": agent_ids[1], "provider": "New India",       "plan": "Mediclaim Policy",        "pol": "NIA-H003-2023",  "start": "2023-02-08", "prem": 12000, "mode": "Yearly",      "ins_id": "NI20239012", "sa": 300000,  "type": "Individual",  "pan": "CDEPM3456H", "mob": "9222345678", "email": "kavya.shah@gmail.com",    "npd_days": 8},
+        {"cid": customer_ids[8],  "aid": agent_ids[1], "provider": "Star Health",     "plan": "Senior Citizen Red Carpet","pol": "STAR-H004-2021", "start": "2021-02-28", "prem": 22000, "mode": "Yearly",      "ins_id": "SH20213456", "sa": 400000,  "type": "Individual",  "pan": "DEFPN4567I", "mob": "9222345681", "email": None,                      "npd_days": 28},
+        {"cid": customer_ids[10], "aid": agent_ids[2], "provider": "HDFC Ergo",       "plan": "my:health Suraksha",      "pol": "HDFC-H005-2022", "start": "2022-02-18", "prem": 16500, "mode": "Yearly",      "ins_id": "HE20227890", "sa": 500000,  "type": "Individual",  "pan": "EFGPO5678J", "mob": "9333456789", "email": "rohit.kumar@gmail.com",   "npd_days": 18},
+        {"cid": customer_ids[11], "aid": agent_ids[2], "provider": "Care Health",     "plan": "Care",                    "pol": "CARE-H006-2023", "start": "2023-03-10", "prem": 14000, "mode": "Yearly",      "ins_id": "CH20231234", "sa": 500000,  "type": "Family",     "pan": "FGHPP6789K", "mob": "9333456790", "email": None,                      "npd_days": 40},
+        {"cid": customer_ids[13], "aid": agent_ids[2], "provider": "Niva Bupa",       "plan": "Go Active",               "pol": "BUPA-H007-2023", "start": "2023-08-15", "prem": 9800,  "mode": "Half-Yearly", "ins_id": "NB20234567", "sa": 300000,  "type": "Individual",  "pan": "GHIPQ7890L", "mob": "9333456792", "email": None,                      "npd_days": 55},
+        {"cid": customer_ids[14], "aid": agent_ids[2], "provider": "Oriental Insurance","plan": "Happy Family Floater",  "pol": "ORI-H008-2020",  "start": "2020-02-03", "prem": 19500, "mode": "Yearly",      "ins_id": "OI20208901", "sa": 600000,  "type": "Family",     "pan": "HIJPR8901M", "mob": "9333456793", "email": None,                      "npd_days": 3},
+    ]
+    health_count = 0
+    for p in health_raw:
+        doc = {
+            "customer_id": p["cid"], "agent_id": p["aid"],
+            "provider": p["provider"], "plan_name": p["plan"], "policy_number": p["pol"],
+            "start_date": p["start"], "premium": p["prem"], "payment_mode": p["mode"],
+            "insurance_id": p["ins_id"], "sum_assured": p["sa"],
+            "policy_type": p["type"], "pan": p["pan"], "mobile": p["mob"], "email": p["email"],
+            "next_payment_date": npd(p["npd_days"]),
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        await db.health_policies.insert_one(doc)
+        health_count += 1
+
+    logger.info(f"Seed complete: 3 agents, {len(customer_ids)} customers, {life_count} life, {health_count} health policies")
+    return {
+        "message": "Sample data seeded successfully",
+        "agents": 3,
+        "customers": len(customer_ids),
+        "life_policies": life_count,
+        "health_policies": health_count,
+    }
+
 # ── STARTUP ───────────────────────────────────────────────────
 @app.on_event("startup")
 async def startup_event():
