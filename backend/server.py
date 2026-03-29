@@ -99,20 +99,28 @@ async def get_current_user(request: Request) -> dict:
             token = auth_header[7:]
     if not token:
         raise HTTPException(status_code=401, detail="Not authenticated")
+    # Decode JWT — keep HTTPException out of the generic except block
     try:
         payload = jwt.decode(token, get_jwt_secret(), algorithms=[JWT_ALGORITHM])
-        if payload.get("type") != "access":
-            raise HTTPException(status_code=401, detail="Invalid token type")
-        user = await db.users.find_one({"_id": ObjectId(payload["sub"])})
-        if not user:
-            raise HTTPException(status_code=401, detail="User not found")
-        user["_id"] = str(user["_id"])
-        user.pop("password_hash", None)
-        return user
     except jwt.ExpiredSignatureError:
         raise HTTPException(status_code=401, detail="Token expired")
-    except Exception:
+    except jwt.InvalidTokenError:
         raise HTTPException(status_code=401, detail="Invalid token")
+
+    if payload.get("type") != "access":
+        raise HTTPException(status_code=401, detail="Invalid token type")
+
+    try:
+        user = await db.users.find_one({"_id": ObjectId(payload["sub"])})
+    except Exception:
+        raise HTTPException(status_code=401, detail="Invalid token payload")
+
+    if not user:
+        raise HTTPException(status_code=401, detail="User not found")
+
+    user["_id"] = str(user["_id"])
+    user.pop("password_hash", None)
+    return user
 
 async def require_admin(current_user: dict = Depends(get_current_user)) -> dict:
     if current_user.get("role") != "admin":
@@ -249,7 +257,11 @@ async def login(request: LoginRequest, response: Response):
         raise HTTPException(status_code=403, detail="Account is deactivated")
     user_id = str(user["_id"])
     token = create_access_token(user_id, email)
-    response.set_cookie(key="access_token", value=token, httponly=True, secure=True, samesite="lax", max_age=86400, path="/")
+    response.set_cookie(
+        key="access_token", value=token,
+        httponly=True, secure=False, samesite="lax",
+        max_age=86400, path="/"
+    )
     user["_id"] = user_id
     user.pop("password_hash", None)
     return user
