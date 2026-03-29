@@ -197,6 +197,19 @@ class AgentUpdateRequest(BaseModel):
     notes: Optional[str] = None
     is_active: Optional[bool] = None
 
+class ProfileUpdateRequest(BaseModel):
+    first_name: Optional[str] = None
+    middle_name: Optional[str] = None
+    last_name: Optional[str] = None
+    mobile: Optional[str] = None
+    address: Optional[str] = None
+    city: Optional[str] = None
+    pincode: Optional[str] = None
+    dob: Optional[str] = None
+    gender: Optional[str] = None
+    reference_details: Optional[str] = None
+    notes: Optional[str] = None
+
 class ChangePasswordRequest(BaseModel):
     current_password: str
     new_password: str
@@ -284,6 +297,25 @@ async def change_password(req: ChangePasswordRequest, current_user: dict = Depen
         raise HTTPException(status_code=400, detail="Current password is incorrect")
     await db.users.update_one({"_id": ObjectId(current_user["_id"])}, {"$set": {"password_hash": hash_password(req.new_password)}})
     return {"message": "Password changed successfully"}
+
+# ── PROFILE ROUTES ────────────────────────────────────────────
+@api_router.get("/profile")
+async def get_profile(current_user: dict = Depends(get_current_user)):
+    user = await db.users.find_one({"_id": ObjectId(current_user["_id"])}, {"password_hash": 0})
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    user["_id"] = str(user["_id"])
+    return user
+
+@api_router.put("/profile")
+async def update_profile(req: ProfileUpdateRequest, current_user: dict = Depends(get_current_user)):
+    update_data = req.model_dump(exclude_none=True)
+    if update_data.get("dob"):
+        update_data["age"] = calculate_age(update_data["dob"])
+    await db.users.update_one({"_id": ObjectId(current_user["_id"])}, {"$set": update_data})
+    updated = await db.users.find_one({"_id": ObjectId(current_user["_id"])}, {"password_hash": 0})
+    updated["_id"] = str(updated["_id"])
+    return updated
 
 # ── AGENT ROUTES (Admin only) ─────────────────────────────────
 @api_router.get("/agents")

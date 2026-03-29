@@ -4,7 +4,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import axios from 'axios';
 import {
   LayoutDashboard, Users, UserCheck, Shield, Heart, BarChart2,
-  LogOut, Bell, Menu, X, Clock, AlertTriangle, CheckCircle2, ShieldCheck, KeyRound
+  LogOut, Bell, Menu, X, Clock, AlertTriangle, CheckCircle2, ShieldCheck, KeyRound, UserCircle
 } from 'lucide-react';
 import ChangePasswordModal from '@/components/ChangePasswordModal';
 
@@ -74,7 +74,7 @@ export default function Layout() {
   };
 
   const getPageTitle = () => {
-    const map = { '/': 'Dashboard', '/agents': 'Agents', '/customers': 'Customers', '/life-insurance': 'Life Insurance', '/health-insurance': 'Health Insurance', '/reports': 'Reports' };
+    const map = { '/': 'Dashboard', '/agents': 'Agents', '/customers': 'Customers', '/life-insurance': 'Life Insurance', '/health-insurance': 'Health Insurance', '/reports': 'Reports', '/profile': 'My Profile' };
     return map[location.pathname] || 'Dashboard';
   };
 
@@ -104,23 +104,32 @@ export default function Layout() {
           </NavLink>
         ))}
       </nav>
-      <div className="border-t border-slate-800 p-4">
-        <div className="flex items-center gap-3 mb-3 px-2">
-          <div className="w-8 h-8 bg-slate-700 rounded-full flex items-center justify-center flex-shrink-0">
-            <span className="text-slate-300 text-sm font-semibold">{(user?.first_name || user?.email || 'U')[0].toUpperCase()}</span>
+      <div className="border-t border-slate-800 p-4 space-y-1">
+        {/* Clickable profile block */}
+        <NavLink
+          to="/profile"
+          end
+          className={({ isActive }) => `flex items-center gap-3 px-3 py-2.5 rounded-xl transition-all cursor-pointer ${isActive ? 'bg-blue-600/15 border border-blue-600/25' : 'hover:bg-slate-800/60'}`}
+          onClick={() => setSidebarOpen(false)}
+          data-testid="nav-profile"
+        >
+          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-blue-600 to-indigo-700 flex items-center justify-center flex-shrink-0">
+            <span className="text-white text-sm font-bold">{(user?.first_name || user?.email || 'U')[0].toUpperCase()}</span>
           </div>
-          <div className="min-w-0">
-            <div className="text-slate-200 text-sm font-medium truncate">{user?.first_name ? `${user.first_name} ${user.last_name || ''}`.trim() : user?.email}</div>
-            <div className="text-xs">
+          <div className="min-w-0 flex-1">
+            <div className="text-slate-200 text-sm font-medium truncate leading-tight">{user?.first_name ? `${user.first_name} ${user.last_name || ''}`.trim() : user?.email}</div>
+            <div className="text-xs mt-0.5">
               <span className={`badge ${user?.role === 'admin' ? 'badge-blue' : 'badge-green'}`}>{user?.role}</span>
             </div>
           </div>
-        </div>
+          <UserCircle size={15} className="text-slate-500 flex-shrink-0" />
+        </NavLink>
+
+        <button onClick={() => { setShowChangePassword(true); setSidebarOpen(false); }} className="sidebar-link w-full" data-testid="change-password-btn">
+          <KeyRound size={17} /><span>Change Password</span>
+        </button>
         <button onClick={handleLogout} className="sidebar-link w-full" data-testid="logout-btn">
           <LogOut size={17} /><span>Logout</span>
-        </button>
-        <button onClick={() => setShowChangePassword(true)} className="sidebar-link w-full" data-testid="change-password-btn">
-          <KeyRound size={17} /><span>Change Password</span>
         </button>
       </div>
     </div>

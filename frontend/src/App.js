@@ -9,6 +9,7 @@ import Customers from '@/pages/Customers';
 import LifeInsurance from '@/pages/LifeInsurance';
 import HealthInsurance from '@/pages/HealthInsurance';
 import Reports from '@/pages/Reports';
+import Profile from '@/pages/Profile';
 import '@/App.css';
 
 document.documentElement.classList.add('dark');
@@ -43,6 +44,7 @@ function AppRoutes() {
         <Route path="life-insurance" element={<LifeInsurance />} />
         <Route path="health-insurance" element={<HealthInsurance />} />
         <Route path="reports" element={<Reports />} />
+        <Route path="profile" element={<Profile />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
