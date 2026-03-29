@@ -1,0 +1,107 @@
+{
+  "project_context": {
+    "domain": "Insurance Agent & Admin Portal",
+    "target_audience": "Insurance agents and admin managers in India",
+    "theme": "Dark Mode Only",
+    "archetype": "Swiss & High-Contrast (Dark/Slate Variant)",
+    "tone": "Professional, trustworthy, efficient, authoritative, clean",
+    "core_modules": [
+      "Admin Dashboard",
+      "Agent Management (CRUD)",
+      "Customer Management",
+      "Life Insurance Policies",
+      "Health Insurance Policies",
+      "Reports & Export",
+      "Notifications & Alerts"
+    ]
+  },
+  "color_palette": {
+    "background_base": "bg-slate-950",
+    "background_surface": "bg-slate-900",
+    "background_elevated": "bg-slate-800",
+    "primary_button": "bg-blue-600 hover:bg-blue-500 text-white",
+    "secondary_button": "bg-transparent border border-slate-700 hover:bg-slate-800 text-slate-300",
+    "text_primary": "text-slate-50",
+    "text_secondary": "text-slate-400",
+    "text_muted": "text-slate-500",
+    "border_default": "border-slate-800",
+    "border_hover": "border-slate-700",
+    "alerts": {
+      "success": "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20",
+      "warning": "bg-amber-500/10 text-amber-400 border border-amber-500/20",
+      "destructive": "bg-red-500/10 text-red-400 border border-red-500/20",
+      "info": "bg-blue-500/10 text-blue-400 border border-blue-500/20"
+    }
+  },
+  "typography": {
+    "fonts": {
+      "heading": "Manrope, sans-serif",
+      "body": "IBM Plex Sans, sans-serif"
+    },
+    "hierarchy": {
+      "h1": "text-3xl sm:text-4xl tracking-tight font-bold text-slate-50",
+      "h2": "text-xl sm:text-2xl tracking-tight font-semibold text-slate-100",
+      "h3": "text-lg sm:text-xl font-medium text-slate-100",
+      "body": "text-sm md:text-base leading-relaxed text-slate-300",
+      "label_overline": "text-xs font-semibold tracking-wider uppercase text-slate-400",
+      "data_value": "text-sm md:text-base font-medium text-slate-200 tabular-nums"
+    }
+  },
+  "layout_spacing": {
+    "dashboard_grid": "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 md:gap-6",
+    "forms": "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6",
+    "tables": "w-full overflow-x-auto whitespace-nowrap scrollbar-thin scrollbar-thumb-slate-700",
+    "padding_standard": "p-4 sm:p-6 lg:p-8",
+    "container_radius": "rounded-lg",
+    "sidebar": "w-64 border-r border-slate-800 bg-slate-950 hidden md:block",
+    "mobile_nav": "block md:hidden border-b border-slate-800 bg-slate-950/80 backdrop-blur-md"
+  },
+  "components_strategy": {
+    "tables": {
+      "description": "Shadcn tables used heavily. Must be wrapped in a horizontally scrollable container for mobile. Sticky headers for long policy/customer lists.",
+      "styles": "border border-slate-800 rounded-lg overflow-hidden bg-slate-900"
+    },
+    "forms": {
+      "description": "Single-column input stack on mobile, expanding to multi-column on desktop to utilize horizontal space. Use Shadcn UI inputs, selects, and DatePicker.",
+      "styles": "space-y-4 md:space-y-0"
+    },
+    "cards": {
+      "description": "Cardless or subtle rounded borders. No heavy box shadows, only 1px borders and slight background color differences to separate from the base layer.",
+      "styles": "bg-slate-900 border border-slate-800 rounded-lg p-6"
+    },
+    "charts": {
+      "description": "Use Recharts (via Shadcn charts). Dark tooltips, clean lines. Avoid loud fill colors; use the primary blue and muted slates.",
+      "styles": "h-[300px] w-full mt-4"
+    },
+    "notifications": {
+      "description": "Bell icon dropdown in the header. Shows red dot when active. Displays 30/15/7 day renewals and 30-day expiry alerts.",
+      "styles": "absolute right-0 mt-2 w-80 bg-slate-900 border border-slate-800 rounded-lg shadow-xl"
+    },
+    "icons": {
+      "library": "lucide-react",
+      "usage": "Use consistently for navigation, actions, and status indicators. Size 16px to 20px for inline."
+    }
+  },
+  "media": {
+    "login_background": {
+      "url": "https://images.unsplash.com/photo-1761652661873-a08d8cb25b66?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjAzNTl8MHwxfHNlYXJjaHwxfHxkYXJrJTIwYWJzdHJhY3QlMjBibHVlJTIwdGVjaG5vbG9neXxlbnwwfHx8fDE3NzQ3NjU4MjN8MA&ixlib=rb-4.1.0&q=85",
+      "description": "A dark abstract blue technology orb image. To be used as a subtle, low-opacity background on the login screen."
+    }
+  },
+  "testing_and_accessibility": {
+    "data_testid": "MANDATORY: Every interactive element (buttons, form inputs, links, dropdowns, table rows) must include a descriptive, role-based `data-testid` attribute (e.g., `data-testid='login-submit-button'`, `data-testid='add-agent-form'`).",
+    "contrast": "Ensure sufficient contrast between text and background. Muted text should not fall below WCAG AA requirements.",
+    "focus_states": "All focusable elements must have `focus:ring-2 focus:ring-blue-500 focus:outline-none`."
+  },
+  "instructions_to_main_agent": [
+    "Strictly build a Dark Mode ONLY UI. Do not include any logic or classes for light mode. Default the app to dark mode.",
+    "Use standard HTML tags paired with Tailwind CSS for layout construction; utilize Shadcn UI heavily for interactive components.",
+    "Implement the 'Control Room' grid layout for the Admin Dashboard (dense, data-rich).",
+    "Design forms strictly as mobile-first (single column) scaling up to 2-3 columns on lg viewports.",
+    "Wrap all tables in a div with `overflow-x-auto` to prevent layout breaking on mobile devices.",
+    "All data models (Agent, Customer, Life Insurance, Health Insurance) require fully functional CRUD interfaces.",
+    "Integrate the JWT auth layer immediately, as role-based access control (Admin vs Agent) is central to the routing logic.",
+    "Implement CSV Export functionality for the Reports module.",
+    "Provide a dedicated Notifications panel accessible via a header bell icon to list upcoming renewals and policy expiries."
+  ]
+}
