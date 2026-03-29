@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import { Plus, Search, Edit2, Trash2, UserCheck, X, Filter } from 'lucide-react';
 
@@ -18,6 +19,7 @@ function calcAge(dob) {
 const formatDate = (d) => d ? new Date(d).toLocaleDateString('en-IN') : '—';
 
 export default function Customers() {
+  const navigate = useNavigate();
   const [customers, setCustomers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -35,8 +37,10 @@ export default function Customers() {
     try {
       const { data } = await axios.get(`${API}/customers`, { params: { search: search || undefined, mobile: mobile || undefined, city: city || undefined }, withCredentials: true });
       setCustomers(data);
-    } catch { /* silent */ } finally { setLoading(false); }
-  }, [search, mobile, city]);
+    } catch (err) {
+      if (err.response?.status === 401 || err.response?.status === 403) navigate('/login');
+    } finally { setLoading(false); }
+  }, [search, mobile, city, navigate]);
 
   useEffect(() => { fetchCustomers(); }, [fetchCustomers]);
 

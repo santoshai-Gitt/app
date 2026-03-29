@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
-import { Plus, Search, Edit2, Trash2, Users, X, RefreshCw } from 'lucide-react';
+import { Plus, Search, Edit2, Trash2, Users, X, RefreshCw, AlertCircle } from 'lucide-react';
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 const GENDERS = ['Male', 'Female', 'Other'];
@@ -16,8 +17,10 @@ function calcAge(dob) {
 }
 
 export default function Agents() {
+  const navigate = useNavigate();
   const [agents, setAgents] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState('');
   const [search, setSearch] = useState('');
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState(null);
@@ -28,11 +31,19 @@ export default function Agents() {
 
   const fetchAgents = useCallback(async () => {
     setLoading(true);
+    setFetchError('');
     try {
-      const { data } = await axios.get(`${API}/agents`, { params: { search }, withCredentials: true });
+      const params = search ? { search } : {};
+      const { data } = await axios.get(`${API}/agents`, { params, withCredentials: true });
       setAgents(data);
-    } catch { /* silent */ } finally { setLoading(false); }
-  }, [search]);
+    } catch (err) {
+      if (err.response?.status === 401 || err.response?.status === 403) {
+        navigate('/login');
+      } else {
+        setFetchError('Failed to load agents. Please try again.');
+      }
+    } finally { setLoading(false); }
+  }, [search, navigate]);
 
   useEffect(() => { fetchAgents(); }, [fetchAgents]);
 
@@ -100,6 +111,14 @@ export default function Agents() {
             <tbody>
               {loading ? (
                 <tr><td colSpan={8} className="text-center py-10 text-slate-500">Loading...</td></tr>
+              ) : fetchError ? (
+                <tr><td colSpan={8} className="text-center py-10">
+                  <AlertCircle className="mx-auto text-red-500 mb-2" size={32} />
+                  <p className="text-red-400 text-sm mb-3">{fetchError}</p>
+                  <button onClick={fetchAgents} className="btn-secondary text-xs px-3 py-1.5 flex items-center gap-1.5 mx-auto">
+                    <RefreshCw size={13} /> Retry
+                  </button>
+                </td></tr>
               ) : agents.length === 0 ? (
                 <tr><td colSpan={8} className="text-center py-10"><Users className="mx-auto text-slate-700 mb-2" size={32} /><p className="text-slate-500 text-sm">No agents found</p></td></tr>
               ) : agents.map(a => (

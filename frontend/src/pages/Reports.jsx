@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import { Download, Filter, BarChart2, Search, RefreshCw } from 'lucide-react';
 
@@ -9,24 +10,23 @@ const fmtDate = (d) => d ? new Date(d).toLocaleDateString('en-IN') : '—';
 const fmtCurrency = (v) => v ? `₹${Number(v).toLocaleString('en-IN')}` : '—';
 
 export default function Reports() {
+  const navigate = useNavigate();
   const [policies, setPolicies] = useState([]);
   const [loading, setLoading] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [filters, setFilters] = useState({ provider: '', customer_name: '', payment_due_from: '', payment_due_to: '', policy_type: '', payment_mode: '' });
 
-  const buildParams = () => {
-    const p = {};
-    Object.entries(filters).forEach(([k, v]) => { if (v) p[k] = v; });
-    return p;
-  };
-
   const fetchReports = useCallback(async () => {
     setLoading(true);
     try {
-      const { data } = await axios.get(`${API}/reports/policies`, { params: buildParams(), withCredentials: true });
+      const p = {};
+      Object.entries(filters).forEach(([k, v]) => { if (v) p[k] = v; });
+      const { data } = await axios.get(`${API}/reports/policies`, { params: p, withCredentials: true });
       setPolicies(data);
-    } catch { /* silent */ } finally { setLoading(false); }
-  }, [filters]);
+    } catch (err) {
+      if (err.response?.status === 401 || err.response?.status === 403) navigate('/login');
+    } finally { setLoading(false); }
+  }, [filters, navigate]);
 
   useEffect(() => { fetchReports(); }, [fetchReports]);
 
@@ -34,7 +34,7 @@ export default function Reports() {
     setExporting(true);
     try {
       const params = new URLSearchParams();
-      Object.entries(buildParams()).forEach(([k, v]) => params.set(k, v));
+      Object.entries(filters).forEach(([k, v]) => { if (v) params.set(k, v); });
       const url = `${API}/reports/export?${params.toString()}`;
       const res = await axios.get(url, { withCredentials: true, responseType: 'blob' });
       const blobUrl = window.URL.createObjectURL(res.data);

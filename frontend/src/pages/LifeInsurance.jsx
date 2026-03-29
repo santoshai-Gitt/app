@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import { Plus, Search, Edit2, Trash2, Shield, X, Filter, Printer } from 'lucide-react';
 import PolicyPrintModal from '@/components/PolicyPrintModal';
@@ -27,6 +28,7 @@ function calcNextDate(startDate, mode) {
 }
 
 export default function LifeInsurance() {
+  const navigate = useNavigate();
   const [policies, setPolicies] = useState([]);
   const [customers, setCustomers] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -50,8 +52,10 @@ export default function LifeInsurance() {
       ]);
       setPolicies(polRes.data);
       setCustomers(custRes.data);
-    } catch { /* silent */ } finally { setLoading(false); }
-  }, [providerFilter, modeFilter, nameFilter]);
+    } catch (err) {
+      if (err.response?.status === 401 || err.response?.status === 403) navigate('/login');
+    } finally { setLoading(false); }
+  }, [providerFilter, modeFilter, nameFilter, navigate]);
 
   useEffect(() => { fetchData(); }, [fetchData]);
 
