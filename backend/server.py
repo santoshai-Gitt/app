@@ -1,89 +1,764 @@
-from fastapi import FastAPI, APIRouter
 from dotenv import load_dotenv
+load_dotenv()
+
+from fastapi import FastAPI, APIRouter, HTTPException, Request, Response, Depends, Query
+from fastapi.responses import StreamingResponse
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
+from pydantic import BaseModel, Field, BeforeValidator
+from typing import Optional, List, Annotated, Any
+from datetime import datetime, timezone, timedelta, date
+from bson import ObjectId
+from pathlib import Path
+from dateutil.relativedelta import relativedelta
 import os
 import logging
-from pathlib import Path
-from pydantic import BaseModel, Field, ConfigDict
-from typing import List
-import uuid
-from datetime import datetime, timezone
-
+import bcrypt
+import jwt
+import io
+import csv
 
 ROOT_DIR = Path(__file__).parent
-load_dotenv(ROOT_DIR / '.env')
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+logger = logging.getLogger(__name__)
 
-# MongoDB connection
 mongo_url = os.environ['MONGO_URL']
-client = AsyncIOMotorClient(mongo_url)
-db = client[os.environ['DB_NAME']]
+motor_client = AsyncIOMotorClient(mongo_url)
+db = motor_client[os.environ['DB_NAME']]
 
-# Create the main app without a prefix
-app = FastAPI()
+JWT_ALGORITHM = "HS256"
+ACCESS_TOKEN_EXPIRE_HOURS = 24
 
-# Create a router with the /api prefix
+app = FastAPI(title="Insurance Portal API")
 api_router = APIRouter(prefix="/api")
 
-
-# Define Models
-class StatusCheck(BaseModel):
-    model_config = ConfigDict(extra="ignore")  # Ignore MongoDB's _id field
-    
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
-
-class StatusCheckCreate(BaseModel):
-    client_name: str
-
-# Add your routes to the router instead of directly to app
-@api_router.get("/")
-async def root():
-    return {"message": "Hello World"}
-
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.model_dump()
-    status_obj = StatusCheck(**status_dict)
-    
-    # Convert to dict and serialize datetime to ISO string for MongoDB
-    doc = status_obj.model_dump()
-    doc['timestamp'] = doc['timestamp'].isoformat()
-    
-    _ = await db.status_checks.insert_one(doc)
-    return status_obj
-
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    # Exclude MongoDB's _id field from the query results
-    status_checks = await db.status_checks.find({}, {"_id": 0}).to_list(1000)
-    
-    # Convert ISO string timestamps back to datetime objects
-    for check in status_checks:
-        if isinstance(check['timestamp'], str):
-            check['timestamp'] = datetime.fromisoformat(check['timestamp'])
-    
-    return status_checks
-
-# Include the router in the main app
-app.include_router(api_router)
-
+FRONTEND_URL = os.environ.get("FRONTEND_URL", "http://localhost:3000")
 app.add_middleware(
     CORSMiddleware,
+    allow_origins=[FRONTEND_URL, "http://localhost:3000"],
     allow_credentials=True,
-    allow_origins=os.environ.get('CORS_ORIGINS', '*').split(','),
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
-logger = logging.getLogger(__name__)
+# ── PyObjectId & BaseDocument ─────────────────────────────────
+def validate_object_id(v: Any) -> str:
+    if isinstance(v, ObjectId):
+        return str(v)
+    if isinstance(v, str) and ObjectId.is_valid(v):
+        return v
+    raise ValueError(f"Invalid ObjectId: {v}")
+
+PyObjectId = Annotated[str, BeforeValidator(validate_object_id)]
+
+class BaseDocument(BaseModel):
+    id: Optional[PyObjectId] = Field(None, alias="_id")
+    model_config = {"populate_by_name": True}
+
+    def to_mongo(self) -> dict:
+        d = self.model_dump(by_alias=True, exclude_none=True)
+        if "_id" in d:
+            if d["_id"] is None:
+                del d["_id"]
+            elif isinstance(d["_id"], str) and ObjectId.is_valid(d["_id"]):
+                d["_id"] = ObjectId(d["_id"])
+        return d
+
+    @classmethod
+    def from_mongo(cls, doc: dict):
+        if doc is None:
+            return None
+        doc = dict(doc)
+        if "_id" in doc:
+            doc["_id"] = str(doc["_id"])
+        return cls(**doc)
+
+# ── Auth Helpers ──────────────────────────────────────────────
+def hash_password(password: str) -> str:
+    salt = bcrypt.gensalt()
+    return bcrypt.hashpw(password.encode("utf-8"), salt).decode("utf-8")
+
+def verify_password(plain: str, hashed: str) -> bool:
+    return bcrypt.checkpw(plain.encode("utf-8"), hashed.encode("utf-8"))
+
+def get_jwt_secret() -> str:
+    return os.environ["JWT_SECRET"]
+
+def create_access_token(user_id: str, email: str) -> str:
+    payload = {
+        "sub": user_id, "email": email, "type": "access",
+        "exp": datetime.now(timezone.utc) + timedelta(hours=ACCESS_TOKEN_EXPIRE_HOURS)
+    }
+    return jwt.encode(payload, get_jwt_secret(), algorithm=JWT_ALGORITHM)
+
+async def get_current_user(request: Request) -> dict:
+    token = request.cookies.get("access_token")
+    if not token:
+        auth_header = request.headers.get("Authorization", "")
+        if auth_header.startswith("Bearer "):
+            token = auth_header[7:]
+    if not token:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    try:
+        payload = jwt.decode(token, get_jwt_secret(), algorithms=[JWT_ALGORITHM])
+        if payload.get("type") != "access":
+            raise HTTPException(status_code=401, detail="Invalid token type")
+        user = await db.users.find_one({"_id": ObjectId(payload["sub"])})
+        if not user:
+            raise HTTPException(status_code=401, detail="User not found")
+        user["_id"] = str(user["_id"])
+        user.pop("password_hash", None)
+        return user
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(status_code=401, detail="Token expired")
+    except Exception:
+        raise HTTPException(status_code=401, detail="Invalid token")
+
+async def require_admin(current_user: dict = Depends(get_current_user)) -> dict:
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+    return current_user
+
+# ── Utility Functions ─────────────────────────────────────────
+def calculate_age(dob_str: str) -> Optional[int]:
+    try:
+        dob = datetime.strptime(dob_str, "%Y-%m-%d").date()
+        today = date.today()
+        return today.year - dob.year - ((today.month, today.day) < (dob.month, dob.day))
+    except Exception:
+        return None
+
+def calculate_next_payment_date(start_date_str: str, payment_mode: str) -> Optional[str]:
+    try:
+        start = datetime.strptime(start_date_str, "%Y-%m-%d").date()
+        today = date.today()
+        intervals = {
+            "Monthly": relativedelta(months=1),
+            "Quarterly": relativedelta(months=3),
+            "Half-Yearly": relativedelta(months=6),
+            "Yearly": relativedelta(years=1),
+        }
+        interval = intervals.get(payment_mode, relativedelta(months=1))
+        next_date = start
+        while next_date <= today:
+            next_date = next_date + interval
+        return next_date.strftime("%Y-%m-%d")
+    except Exception as e:
+        logger.error(f"Next payment calc error: {e}")
+        return None
+
+def format_customer_name(customer: dict) -> str:
+    if not customer:
+        return "Unknown"
+    parts = [customer.get("first_name", ""), customer.get("middle_name", ""), customer.get("last_name", "")]
+    return " ".join(p for p in parts if p).strip()
+
+# ── Request Models ────────────────────────────────────────────
+class LoginRequest(BaseModel):
+    email: str
+    password: str
+
+class AgentCreateRequest(BaseModel):
+    email: str
+    password: str
+    first_name: str
+    middle_name: Optional[str] = None
+    last_name: str
+    mobile: Optional[str] = None
+    address: Optional[str] = None
+    city: Optional[str] = None
+    pincode: Optional[str] = None
+    dob: Optional[str] = None
+    gender: Optional[str] = None
+    reference_details: Optional[str] = None
+    notes: Optional[str] = None
+
+class AgentUpdateRequest(BaseModel):
+    email: Optional[str] = None
+    first_name: Optional[str] = None
+    middle_name: Optional[str] = None
+    last_name: Optional[str] = None
+    mobile: Optional[str] = None
+    address: Optional[str] = None
+    city: Optional[str] = None
+    pincode: Optional[str] = None
+    dob: Optional[str] = None
+    gender: Optional[str] = None
+    reference_details: Optional[str] = None
+    notes: Optional[str] = None
+    is_active: Optional[bool] = None
+
+class CustomerCreateRequest(BaseModel):
+    first_name: str
+    middle_name: Optional[str] = None
+    last_name: str
+    mobile: str
+    email: Optional[str] = None
+    address: Optional[str] = None
+    city: Optional[str] = None
+    pincode: Optional[str] = None
+    dob: Optional[str] = None
+    gender: Optional[str] = None
+    reference: Optional[str] = None
+    notes: Optional[str] = None
+
+class LifePolicyCreateRequest(BaseModel):
+    customer_id: str
+    provider: str
+    plan_name: str
+    policy_number: str
+    start_date: str
+    term: Optional[int] = None
+    premium: float
+    payment_mode: str
+    maturity_date: Optional[str] = None
+    client_id: Optional[str] = None
+    sum_assured: float
+    nominee_name: Optional[str] = None
+    nominee_dob: Optional[str] = None
+    nominee_relationship: Optional[str] = None
+
+class HealthPolicyCreateRequest(BaseModel):
+    customer_id: str
+    provider: str
+    plan_name: str
+    policy_number: str
+    start_date: str
+    premium: float
+    payment_mode: str
+    insurance_id: Optional[str] = None
+    sum_assured: float
+    policy_type: str
+    pan: Optional[str] = None
+    mobile: Optional[str] = None
+    email: Optional[str] = None
+
+# ── AUTH ROUTES ───────────────────────────────────────────────
+@api_router.post("/auth/login")
+async def login(request: LoginRequest, response: Response):
+    email = request.email.lower().strip()
+    user = await db.users.find_one({"email": email})
+    if not user or not verify_password(request.password, user.get("password_hash", "")):
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+    if not user.get("is_active", True):
+        raise HTTPException(status_code=403, detail="Account is deactivated")
+    user_id = str(user["_id"])
+    token = create_access_token(user_id, email)
+    response.set_cookie(key="access_token", value=token, httponly=True, secure=True, samesite="lax", max_age=86400, path="/")
+    user["_id"] = user_id
+    user.pop("password_hash", None)
+    return user
+
+@api_router.post("/auth/logout")
+async def logout(response: Response):
+    response.delete_cookie(key="access_token", path="/")
+    return {"message": "Logged out successfully"}
+
+@api_router.get("/auth/me")
+async def get_me(current_user: dict = Depends(get_current_user)):
+    return current_user
+
+# ── AGENT ROUTES (Admin only) ─────────────────────────────────
+@api_router.get("/agents")
+async def list_agents(search: Optional[str] = None, city: Optional[str] = None, current_user: dict = Depends(require_admin)):
+    query = {"role": "agent"}
+    if city:
+        query["city"] = {"$regex": city, "$options": "i"}
+    agents = await db.users.find(query, {"password_hash": 0}).to_list(None)
+    result = []
+    for a in agents:
+        a["_id"] = str(a["_id"])
+        if search:
+            searchable = f"{a.get('first_name','')} {a.get('last_name','')} {a.get('email','')} {a.get('mobile','')}".lower()
+            if search.lower() not in searchable:
+                continue
+        a["customer_count"] = await db.customers.count_documents({"agent_id": a["_id"]})
+        result.append(a)
+    return result
+
+@api_router.post("/agents")
+async def create_agent(req: AgentCreateRequest, current_user: dict = Depends(require_admin)):
+    email = req.email.lower().strip()
+    if await db.users.find_one({"email": email}):
+        raise HTTPException(status_code=400, detail="Email already registered")
+    age = calculate_age(req.dob) if req.dob else None
+    doc = {
+        "email": email, "password_hash": hash_password(req.password), "role": "agent",
+        "first_name": req.first_name, "middle_name": req.middle_name, "last_name": req.last_name,
+        "mobile": req.mobile, "address": req.address, "city": req.city, "pincode": req.pincode,
+        "dob": req.dob, "gender": req.gender, "age": age,
+        "reference_details": req.reference_details, "notes": req.notes,
+        "is_active": True, "created_at": datetime.now(timezone.utc).isoformat(), "created_by": current_user["_id"],
+    }
+    result = await db.users.insert_one(doc)
+    doc["_id"] = str(result.inserted_id)
+    doc.pop("password_hash", None)
+    return doc
+
+@api_router.get("/agents/{agent_id}")
+async def get_agent(agent_id: str, current_user: dict = Depends(require_admin)):
+    agent = await db.users.find_one({"_id": ObjectId(agent_id), "role": "agent"}, {"password_hash": 0})
+    if not agent:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    agent["_id"] = str(agent["_id"])
+    return agent
+
+@api_router.put("/agents/{agent_id}")
+async def update_agent(agent_id: str, req: AgentUpdateRequest, current_user: dict = Depends(require_admin)):
+    if not await db.users.find_one({"_id": ObjectId(agent_id), "role": "agent"}):
+        raise HTTPException(status_code=404, detail="Agent not found")
+    update_data = req.model_dump(exclude_none=True)
+    if update_data.get("dob"):
+        update_data["age"] = calculate_age(update_data["dob"])
+    await db.users.update_one({"_id": ObjectId(agent_id)}, {"$set": update_data})
+    updated = await db.users.find_one({"_id": ObjectId(agent_id)}, {"password_hash": 0})
+    updated["_id"] = str(updated["_id"])
+    return updated
+
+@api_router.delete("/agents/{agent_id}")
+async def delete_agent(agent_id: str, current_user: dict = Depends(require_admin)):
+    result = await db.users.delete_one({"_id": ObjectId(agent_id), "role": "agent"})
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    return {"message": "Agent deleted"}
+
+# ── CUSTOMER ROUTES ───────────────────────────────────────────
+@api_router.get("/customers")
+async def list_customers(search: Optional[str] = None, mobile: Optional[str] = None, city: Optional[str] = None, current_user: dict = Depends(get_current_user)):
+    query = {}
+    if current_user["role"] != "admin":
+        query["agent_id"] = current_user["_id"]
+    if mobile:
+        query["mobile"] = {"$regex": mobile, "$options": "i"}
+    if city:
+        query["city"] = {"$regex": city, "$options": "i"}
+    customers = await db.customers.find(query).to_list(None)
+    result = []
+    for c in customers:
+        c["_id"] = str(c["_id"])
+        if search:
+            searchable = f"{c.get('first_name','')} {c.get('middle_name','')} {c.get('last_name','')}".lower()
+            if search.lower() not in searchable:
+                continue
+        result.append(c)
+    return result
+
+@api_router.post("/customers")
+async def create_customer(req: CustomerCreateRequest, current_user: dict = Depends(get_current_user)):
+    age = calculate_age(req.dob) if req.dob else None
+    doc = {
+        "agent_id": current_user["_id"], "first_name": req.first_name, "middle_name": req.middle_name,
+        "last_name": req.last_name, "mobile": req.mobile, "email": req.email,
+        "address": req.address, "city": req.city, "pincode": req.pincode,
+        "dob": req.dob, "age": age, "gender": req.gender, "reference": req.reference,
+        "notes": req.notes, "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    result = await db.customers.insert_one(doc)
+    doc["_id"] = str(result.inserted_id)
+    return doc
+
+@api_router.get("/customers/{customer_id}")
+async def get_customer(customer_id: str, current_user: dict = Depends(get_current_user)):
+    query = {"_id": ObjectId(customer_id)}
+    if current_user["role"] != "admin":
+        query["agent_id"] = current_user["_id"]
+    customer = await db.customers.find_one(query)
+    if not customer:
+        raise HTTPException(status_code=404, detail="Customer not found")
+    customer["_id"] = str(customer["_id"])
+    return customer
+
+@api_router.put("/customers/{customer_id}")
+async def update_customer(customer_id: str, req: CustomerCreateRequest, current_user: dict = Depends(get_current_user)):
+    query = {"_id": ObjectId(customer_id)}
+    if current_user["role"] != "admin":
+        query["agent_id"] = current_user["_id"]
+    if not await db.customers.find_one(query):
+        raise HTTPException(status_code=404, detail="Customer not found")
+    update_data = req.model_dump(exclude_none=True)
+    if update_data.get("dob"):
+        update_data["age"] = calculate_age(update_data["dob"])
+    await db.customers.update_one({"_id": ObjectId(customer_id)}, {"$set": update_data})
+    updated = await db.customers.find_one({"_id": ObjectId(customer_id)})
+    updated["_id"] = str(updated["_id"])
+    return updated
+
+@api_router.delete("/customers/{customer_id}")
+async def delete_customer(customer_id: str, current_user: dict = Depends(get_current_user)):
+    query = {"_id": ObjectId(customer_id)}
+    if current_user["role"] != "admin":
+        query["agent_id"] = current_user["_id"]
+    result = await db.customers.delete_one(query)
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Customer not found")
+    return {"message": "Customer deleted"}
+
+# ── LIFE POLICY ROUTES ────────────────────────────────────────
+@api_router.get("/life-policies")
+async def list_life_policies(provider: Optional[str] = None, payment_mode: Optional[str] = None, customer_name: Optional[str] = None, current_user: dict = Depends(get_current_user)):
+    query = {}
+    if current_user["role"] != "admin":
+        query["agent_id"] = current_user["_id"]
+    if provider:
+        query["provider"] = {"$regex": provider, "$options": "i"}
+    if payment_mode:
+        query["payment_mode"] = payment_mode
+    policies = await db.life_policies.find(query).to_list(None)
+    result = []
+    for p in policies:
+        p["_id"] = str(p["_id"])
+        try:
+            customer = await db.customers.find_one({"_id": ObjectId(p["customer_id"])})
+            p["customer_name"] = format_customer_name(customer)
+        except Exception:
+            p["customer_name"] = "Unknown"
+        if customer_name and customer_name.lower() not in p["customer_name"].lower():
+            continue
+        result.append(p)
+    return result
+
+@api_router.post("/life-policies")
+async def create_life_policy(req: LifePolicyCreateRequest, current_user: dict = Depends(get_current_user)):
+    query = {"_id": ObjectId(req.customer_id)}
+    if current_user["role"] != "admin":
+        query["agent_id"] = current_user["_id"]
+    customer = await db.customers.find_one(query)
+    if not customer:
+        raise HTTPException(status_code=404, detail="Customer not found")
+    next_payment_date = calculate_next_payment_date(req.start_date, req.payment_mode)
+    agent_id = current_user["_id"] if current_user["role"] != "admin" else str(customer.get("agent_id", current_user["_id"]))
+    doc = {
+        "customer_id": req.customer_id, "agent_id": agent_id,
+        "provider": req.provider, "plan_name": req.plan_name, "policy_number": req.policy_number,
+        "start_date": req.start_date, "term": req.term, "premium": req.premium,
+        "payment_mode": req.payment_mode, "maturity_date": req.maturity_date,
+        "client_id": req.client_id, "sum_assured": req.sum_assured,
+        "nominee_name": req.nominee_name, "nominee_dob": req.nominee_dob,
+        "nominee_relationship": req.nominee_relationship, "next_payment_date": next_payment_date,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    result = await db.life_policies.insert_one(doc)
+    doc["_id"] = str(result.inserted_id)
+    return doc
+
+@api_router.get("/life-policies/{policy_id}")
+async def get_life_policy(policy_id: str, current_user: dict = Depends(get_current_user)):
+    query = {"_id": ObjectId(policy_id)}
+    if current_user["role"] != "admin":
+        query["agent_id"] = current_user["_id"]
+    policy = await db.life_policies.find_one(query)
+    if not policy:
+        raise HTTPException(status_code=404, detail="Policy not found")
+    policy["_id"] = str(policy["_id"])
+    return policy
+
+@api_router.put("/life-policies/{policy_id}")
+async def update_life_policy(policy_id: str, req: LifePolicyCreateRequest, current_user: dict = Depends(get_current_user)):
+    query = {"_id": ObjectId(policy_id)}
+    if current_user["role"] != "admin":
+        query["agent_id"] = current_user["_id"]
+    if not await db.life_policies.find_one(query):
+        raise HTTPException(status_code=404, detail="Policy not found")
+    update_data = req.model_dump(exclude_none=True)
+    update_data["next_payment_date"] = calculate_next_payment_date(req.start_date, req.payment_mode)
+    await db.life_policies.update_one({"_id": ObjectId(policy_id)}, {"$set": update_data})
+    updated = await db.life_policies.find_one({"_id": ObjectId(policy_id)})
+    updated["_id"] = str(updated["_id"])
+    return updated
+
+@api_router.delete("/life-policies/{policy_id}")
+async def delete_life_policy(policy_id: str, current_user: dict = Depends(get_current_user)):
+    query = {"_id": ObjectId(policy_id)}
+    if current_user["role"] != "admin":
+        query["agent_id"] = current_user["_id"]
+    result = await db.life_policies.delete_one(query)
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Policy not found")
+    return {"message": "Policy deleted"}
+
+# ── HEALTH POLICY ROUTES ──────────────────────────────────────
+@api_router.get("/health-policies")
+async def list_health_policies(provider: Optional[str] = None, payment_mode: Optional[str] = None, customer_name: Optional[str] = None, current_user: dict = Depends(get_current_user)):
+    query = {}
+    if current_user["role"] != "admin":
+        query["agent_id"] = current_user["_id"]
+    if provider:
+        query["provider"] = {"$regex": provider, "$options": "i"}
+    if payment_mode:
+        query["payment_mode"] = payment_mode
+    policies = await db.health_policies.find(query).to_list(None)
+    result = []
+    for p in policies:
+        p["_id"] = str(p["_id"])
+        try:
+            customer = await db.customers.find_one({"_id": ObjectId(p["customer_id"])})
+            p["customer_name"] = format_customer_name(customer)
+        except Exception:
+            p["customer_name"] = "Unknown"
+        if customer_name and customer_name.lower() not in p["customer_name"].lower():
+            continue
+        result.append(p)
+    return result
+
+@api_router.post("/health-policies")
+async def create_health_policy(req: HealthPolicyCreateRequest, current_user: dict = Depends(get_current_user)):
+    query = {"_id": ObjectId(req.customer_id)}
+    if current_user["role"] != "admin":
+        query["agent_id"] = current_user["_id"]
+    customer = await db.customers.find_one(query)
+    if not customer:
+        raise HTTPException(status_code=404, detail="Customer not found")
+    next_payment_date = calculate_next_payment_date(req.start_date, req.payment_mode)
+    agent_id = current_user["_id"] if current_user["role"] != "admin" else str(customer.get("agent_id", current_user["_id"]))
+    doc = {
+        "customer_id": req.customer_id, "agent_id": agent_id,
+        "provider": req.provider, "plan_name": req.plan_name, "policy_number": req.policy_number,
+        "start_date": req.start_date, "premium": req.premium, "payment_mode": req.payment_mode,
+        "insurance_id": req.insurance_id, "sum_assured": req.sum_assured,
+        "policy_type": req.policy_type, "pan": req.pan, "mobile": req.mobile, "email": req.email,
+        "next_payment_date": next_payment_date, "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    result = await db.health_policies.insert_one(doc)
+    doc["_id"] = str(result.inserted_id)
+    return doc
+
+@api_router.get("/health-policies/{policy_id}")
+async def get_health_policy(policy_id: str, current_user: dict = Depends(get_current_user)):
+    query = {"_id": ObjectId(policy_id)}
+    if current_user["role"] != "admin":
+        query["agent_id"] = current_user["_id"]
+    policy = await db.health_policies.find_one(query)
+    if not policy:
+        raise HTTPException(status_code=404, detail="Policy not found")
+    policy["_id"] = str(policy["_id"])
+    return policy
+
+@api_router.put("/health-policies/{policy_id}")
+async def update_health_policy(policy_id: str, req: HealthPolicyCreateRequest, current_user: dict = Depends(get_current_user)):
+    query = {"_id": ObjectId(policy_id)}
+    if current_user["role"] != "admin":
+        query["agent_id"] = current_user["_id"]
+    if not await db.health_policies.find_one(query):
+        raise HTTPException(status_code=404, detail="Policy not found")
+    update_data = req.model_dump(exclude_none=True)
+    update_data["next_payment_date"] = calculate_next_payment_date(req.start_date, req.payment_mode)
+    await db.health_policies.update_one({"_id": ObjectId(policy_id)}, {"$set": update_data})
+    updated = await db.health_policies.find_one({"_id": ObjectId(policy_id)})
+    updated["_id"] = str(updated["_id"])
+    return updated
+
+@api_router.delete("/health-policies/{policy_id}")
+async def delete_health_policy(policy_id: str, current_user: dict = Depends(get_current_user)):
+    query = {"_id": ObjectId(policy_id)}
+    if current_user["role"] != "admin":
+        query["agent_id"] = current_user["_id"]
+    result = await db.health_policies.delete_one(query)
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Policy not found")
+    return {"message": "Policy deleted"}
+
+# ── DASHBOARD ROUTES ──────────────────────────────────────────
+@api_router.get("/dashboard/stats")
+async def get_dashboard_stats(current_user: dict = Depends(get_current_user)):
+    is_admin = current_user["role"] == "admin"
+    policy_filter = {} if is_admin else {"agent_id": current_user["_id"]}
+    total_agents = await db.users.count_documents({"role": "agent", "is_active": True}) if is_admin else None
+    total_customers = await db.customers.count_documents(policy_filter if not is_admin else {})
+    total_life = await db.life_policies.count_documents(policy_filter)
+    total_health = await db.health_policies.count_documents(policy_filter)
+    today = date.today()
+    today_str = today.strftime("%Y-%m-%d")
+    end_str = (today + timedelta(days=30)).strftime("%Y-%m-%d")
+    upcoming_life = await db.life_policies.count_documents({**policy_filter, "next_payment_date": {"$gte": today_str, "$lte": end_str}})
+    upcoming_health = await db.health_policies.count_documents({**policy_filter, "next_payment_date": {"$gte": today_str, "$lte": end_str}})
+    return {
+        "total_agents": total_agents, "total_customers": total_customers,
+        "total_life_policies": total_life, "total_health_policies": total_health,
+        "upcoming_payments_30d": upcoming_life + upcoming_health,
+    }
+
+@api_router.get("/dashboard/charts")
+async def get_dashboard_charts(current_user: dict = Depends(get_current_user)):
+    is_admin = current_user["role"] == "admin"
+    policy_filter = {} if is_admin else {"agent_id": current_user["_id"]}
+    customers_per_agent = []
+    if is_admin:
+        agents = await db.users.find({"role": "agent"}, {"first_name": 1, "last_name": 1}).to_list(None)
+        for agent in agents:
+            aid = str(agent["_id"])
+            count = await db.customers.count_documents({"agent_id": aid})
+            customers_per_agent.append({"name": f"{agent.get('first_name','')} {agent.get('last_name','')}".strip(), "customers": count})
+    today = date.today()
+    today_str = today.strftime("%Y-%m-%d")
+    end_str = (today + timedelta(days=30)).strftime("%Y-%m-%d")
+    life_due = await db.life_policies.find({**policy_filter, "next_payment_date": {"$gte": today_str, "$lte": end_str}}).to_list(None)
+    health_due = await db.health_policies.find({**policy_filter, "next_payment_date": {"$gte": today_str, "$lte": end_str}}).to_list(None)
+    payments_by_date: dict = {}
+    for p in life_due:
+        d = p.get("next_payment_date", "")
+        if d not in payments_by_date:
+            payments_by_date[d] = {"date": d, "life": 0, "health": 0, "total": 0}
+        payments_by_date[d]["life"] += 1
+        payments_by_date[d]["total"] += 1
+    for p in health_due:
+        d = p.get("next_payment_date", "")
+        if d not in payments_by_date:
+            payments_by_date[d] = {"date": d, "life": 0, "health": 0, "total": 0}
+        payments_by_date[d]["health"] += 1
+        payments_by_date[d]["total"] += 1
+    return {"customers_per_agent": customers_per_agent, "payments_by_date": sorted(payments_by_date.values(), key=lambda x: x["date"])}
+
+# ── REPORTS ROUTES ────────────────────────────────────────────
+async def build_report_data(current_user, provider=None, customer_name=None, payment_due_from=None, payment_due_to=None, policy_type=None, payment_mode=None):
+    base_filter = {} if current_user["role"] == "admin" else {"agent_id": current_user["_id"]}
+    if provider:
+        base_filter["provider"] = {"$regex": provider, "$options": "i"}
+    if payment_mode:
+        base_filter["payment_mode"] = payment_mode
+    if payment_due_from or payment_due_to:
+        df = {}
+        if payment_due_from:
+            df["$gte"] = payment_due_from
+        if payment_due_to:
+            df["$lte"] = payment_due_to
+        base_filter["next_payment_date"] = df
+    results = []
+    if not policy_type or policy_type == "life":
+        for p in await db.life_policies.find(base_filter).to_list(None):
+            try:
+                customer = await db.customers.find_one({"_id": ObjectId(p["customer_id"])})
+                cname = format_customer_name(customer)
+            except Exception:
+                cname = "Unknown"
+            if customer_name and customer_name.lower() not in cname.lower():
+                continue
+            results.append({"policy_type": "Life", "provider": p.get("provider"), "plan_name": p.get("plan_name"), "policy_number": p.get("policy_number"), "customer_name": cname, "premium": p.get("premium"), "payment_mode": p.get("payment_mode"), "next_payment_date": p.get("next_payment_date"), "sum_assured": p.get("sum_assured"), "start_date": p.get("start_date"), "maturity_date": p.get("maturity_date"), "policy_subtype": None})
+    if not policy_type or policy_type == "health":
+        for p in await db.health_policies.find(base_filter).to_list(None):
+            try:
+                customer = await db.customers.find_one({"_id": ObjectId(p["customer_id"])})
+                cname = format_customer_name(customer)
+            except Exception:
+                cname = "Unknown"
+            if customer_name and customer_name.lower() not in cname.lower():
+                continue
+            results.append({"policy_type": "Health", "provider": p.get("provider"), "plan_name": p.get("plan_name"), "policy_number": p.get("policy_number"), "customer_name": cname, "premium": p.get("premium"), "payment_mode": p.get("payment_mode"), "next_payment_date": p.get("next_payment_date"), "sum_assured": p.get("sum_assured"), "start_date": p.get("start_date"), "maturity_date": None, "policy_subtype": p.get("policy_type")})
+    return results
+
+@api_router.get("/reports/policies")
+async def get_policy_report(provider: Optional[str] = None, customer_name: Optional[str] = None, payment_due_from: Optional[str] = None, payment_due_to: Optional[str] = None, policy_type: Optional[str] = None, payment_mode: Optional[str] = None, current_user: dict = Depends(get_current_user)):
+    return await build_report_data(current_user, provider, customer_name, payment_due_from, payment_due_to, policy_type, payment_mode)
+
+@api_router.get("/reports/export")
+async def export_report_csv(provider: Optional[str] = None, customer_name: Optional[str] = None, payment_due_from: Optional[str] = None, payment_due_to: Optional[str] = None, policy_type: Optional[str] = None, payment_mode: Optional[str] = None, current_user: dict = Depends(get_current_user)):
+    results = await build_report_data(current_user, provider, customer_name, payment_due_from, payment_due_to, policy_type, payment_mode)
+    output = io.StringIO()
+    fieldnames = ["policy_type", "provider", "plan_name", "policy_number", "customer_name", "premium", "payment_mode", "next_payment_date", "sum_assured", "start_date", "maturity_date", "policy_subtype"]
+    writer = csv.DictWriter(output, fieldnames=fieldnames, extrasaction="ignore")
+    writer.writeheader()
+    writer.writerows(results)
+    output.seek(0)
+    return StreamingResponse(io.BytesIO(output.getvalue().encode()), media_type="text/csv", headers={"Content-Disposition": "attachment; filename=policies_report.csv"})
+
+# ── NOTIFICATIONS ROUTES ──────────────────────────────────────
+async def generate_notifications(current_user: dict) -> list:
+    notifications = []
+    today = date.today()
+    policy_filter = {} if current_user["role"] == "admin" else {"agent_id": current_user["_id"]}
+    user_id = current_user["_id"]
+    read_docs = await db.read_notifications.find({"user_id": user_id}).to_list(None)
+    read_ids = {doc["notification_id"] for doc in read_docs}
+
+    async def get_cname(customer_id):
+        try:
+            c = await db.customers.find_one({"_id": ObjectId(customer_id)})
+            return format_customer_name(c)
+        except Exception:
+            return "Unknown"
+
+    for policy in await db.life_policies.find(policy_filter).to_list(None):
+        pid = str(policy["_id"])
+        cname = await get_cname(policy["customer_id"])
+        if policy.get("next_payment_date"):
+            try:
+                nxt = datetime.strptime(policy["next_payment_date"], "%Y-%m-%d").date()
+                days = (nxt - today).days
+                for threshold in [7, 15, 30]:
+                    if 0 <= days <= threshold:
+                        nid = f"life_renewal_{pid}_{threshold}"
+                        notifications.append({"id": nid, "type": "renewal", "policy_type": "Life", "customer_name": cname, "policy_number": policy.get("policy_number", ""), "days_until": days, "date": policy["next_payment_date"], "is_read": nid in read_ids, "message": f"Life policy renewal due in {days} day{'s' if days != 1 else ''}", "threshold": threshold})
+                        break
+            except Exception:
+                pass
+        if policy.get("maturity_date"):
+            try:
+                mat = datetime.strptime(policy["maturity_date"], "%Y-%m-%d").date()
+                days = (mat - today).days
+                if 0 <= days <= 30:
+                    nid = f"life_expiry_{pid}"
+                    notifications.append({"id": nid, "type": "expiry", "policy_type": "Life", "customer_name": cname, "policy_number": policy.get("policy_number", ""), "days_until": days, "date": policy["maturity_date"], "is_read": nid in read_ids, "message": f"Life policy expiring in {days} day{'s' if days != 1 else ''}", "threshold": 30})
+            except Exception:
+                pass
+
+    for policy in await db.health_policies.find(policy_filter).to_list(None):
+        pid = str(policy["_id"])
+        cname = await get_cname(policy["customer_id"])
+        if policy.get("next_payment_date"):
+            try:
+                nxt = datetime.strptime(policy["next_payment_date"], "%Y-%m-%d").date()
+                days = (nxt - today).days
+                for threshold in [7, 15, 30]:
+                    if 0 <= days <= threshold:
+                        nid = f"health_renewal_{pid}_{threshold}"
+                        notifications.append({"id": nid, "type": "renewal", "policy_type": "Health", "customer_name": cname, "policy_number": policy.get("policy_number", ""), "days_until": days, "date": policy["next_payment_date"], "is_read": nid in read_ids, "message": f"Health policy renewal due in {days} day{'s' if days != 1 else ''}", "threshold": threshold})
+                        break
+            except Exception:
+                pass
+
+    notifications.sort(key=lambda x: x["days_until"])
+    return notifications
+
+@api_router.get("/notifications")
+async def get_notifications(current_user: dict = Depends(get_current_user)):
+    return await generate_notifications(current_user)
+
+@api_router.put("/notifications/mark-all-read")
+async def mark_all_notifications_read(current_user: dict = Depends(get_current_user)):
+    notifications = await generate_notifications(current_user)
+    for notif in notifications:
+        await db.read_notifications.update_one({"user_id": current_user["_id"], "notification_id": notif["id"]}, {"$set": {"user_id": current_user["_id"], "notification_id": notif["id"], "read_at": datetime.now(timezone.utc).isoformat()}}, upsert=True)
+    return {"message": "All notifications marked as read"}
+
+@api_router.put("/notifications/{notification_id}/read")
+async def mark_notification_read(notification_id: str, current_user: dict = Depends(get_current_user)):
+    await db.read_notifications.update_one({"user_id": current_user["_id"], "notification_id": notification_id}, {"$set": {"user_id": current_user["_id"], "notification_id": notification_id, "read_at": datetime.now(timezone.utc).isoformat()}}, upsert=True)
+    return {"message": "Notification marked as read"}
+
+# ── STARTUP ───────────────────────────────────────────────────
+@app.on_event("startup")
+async def startup_event():
+    await db.users.create_index("email", unique=True)
+    await db.read_notifications.create_index([("user_id", 1), ("notification_id", 1)], unique=True)
+    await db.customers.create_index("agent_id")
+    await db.life_policies.create_index("agent_id")
+    await db.health_policies.create_index("agent_id")
+
+    admin_email = os.environ.get("ADMIN_EMAIL", "admin@insurance.com").lower()
+    admin_password = os.environ.get("ADMIN_PASSWORD", "Admin@123")
+    existing = await db.users.find_one({"email": admin_email})
+    if existing is None:
+        await db.users.insert_one({"email": admin_email, "password_hash": hash_password(admin_password), "role": "admin", "first_name": "Admin", "middle_name": None, "last_name": "User", "is_active": True, "created_at": datetime.now(timezone.utc).isoformat()})
+        logger.info(f"Admin seeded: {admin_email}")
+    elif not verify_password(admin_password, existing.get("password_hash", "")):
+        await db.users.update_one({"email": admin_email}, {"$set": {"password_hash": hash_password(admin_password)}})
+        logger.info("Admin password updated")
+
+    os.makedirs("/app/memory", exist_ok=True)
+    with open("/app/memory/test_credentials.md", "w") as f:
+        f.write(f"# Test Credentials\n\n## Admin Account\n- Email: {admin_email}\n- Password: {admin_password}\n- Role: admin\n\n## Notes\n- Only admin can create agent accounts\n- Agents manage their own customers/policies\n")
+
+app.include_router(api_router)
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
-    client.close()
+    motor_client.close()

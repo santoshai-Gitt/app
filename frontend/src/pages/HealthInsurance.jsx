@@ -1,0 +1,224 @@
+import React, { useEffect, useState, useCallback } from 'react';
+import axios from 'axios';
+import { Plus, Search, Edit2, Trash2, Heart, X } from 'lucide-react';
+
+const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
+const PAYMENT_MODES = ['Monthly', 'Quarterly', 'Half-Yearly', 'Yearly'];
+const POLICY_TYPES = ['Individual', 'Family', 'Group'];
+
+const emptyForm = { customer_id: '', provider: '', plan_name: '', policy_number: '', start_date: '', premium: '', payment_mode: 'Yearly', insurance_id: '', sum_assured: '', policy_type: 'Individual', pan: '', mobile: '', email: '' };
+
+const fmtDate = (d) => d ? new Date(d).toLocaleDateString('en-IN') : '—';
+const fmtCurrency = (v) => v ? `₹${Number(v).toLocaleString('en-IN')}` : '—';
+
+function calcNextDate(startDate, mode) {
+  if (!startDate || !mode) return '';
+  try {
+    const intervals = { Monthly: 1, Quarterly: 3, 'Half-Yearly': 6, Yearly: 12 };
+    let d = new Date(startDate);
+    const today = new Date();
+    while (d <= today) d.setMonth(d.getMonth() + intervals[mode]);
+    return d.toISOString().slice(0, 10);
+  } catch { return ''; }
+}
+
+export default function HealthInsurance() {
+  const [policies, setPolicies] = useState([]);
+  const [customers, setCustomers] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [providerFilter, setProviderFilter] = useState('');
+  const [modeFilter, setModeFilter] = useState('');
+  const [nameFilter, setNameFilter] = useState('');
+  const [showForm, setShowForm] = useState(false);
+  const [editing, setEditing] = useState(null);
+  const [form, setForm] = useState(emptyForm);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [deleteConfirm, setDeleteConfirm] = useState(null);
+
+  const fetchData = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [polRes, custRes] = await Promise.all([
+        axios.get(`${API}/health-policies`, { params: { provider: providerFilter||undefined, payment_mode: modeFilter||undefined, customer_name: nameFilter||undefined }, withCredentials: true }),
+        axios.get(`${API}/customers`, { withCredentials: true }),
+      ]);
+      setPolicies(polRes.data);
+      setCustomers(custRes.data);
+    } catch { /* silent */ } finally { setLoading(false); }
+  }, [providerFilter, modeFilter, nameFilter]);
+
+  useEffect(() => { fetchData(); }, [fetchData]);
+
+  const openAdd = () => { setEditing(null); setForm(emptyForm); setError(''); setShowForm(true); };
+  const openEdit = (p) => {
+    setEditing(p);
+    setForm({ customer_id: p.customer_id||'', provider: p.provider||'', plan_name: p.plan_name||'', policy_number: p.policy_number||'', start_date: p.start_date||'', premium: p.premium?.toString()||'', payment_mode: p.payment_mode||'Yearly', insurance_id: p.insurance_id||'', sum_assured: p.sum_assured?.toString()||'', policy_type: p.policy_type||'Individual', pan: p.pan||'', mobile: p.mobile||'', email: p.email||'' });
+    setError(''); setShowForm(true);
+  };
+
+  const handleChange = (e) => setForm(p => ({ ...p, [e.target.name]: e.target.value }));
+
+  const handleSubmit = async (e) => {
+    e.preventDefault(); setError(''); setSaving(true);
+    try {
+      const payload = { ...form, premium: Number(form.premium), sum_assured: Number(form.sum_assured) };
+      if (editing) await axios.put(`${API}/health-policies/${editing._id}`, payload, { withCredentials: true });
+      else await axios.post(`${API}/health-policies`, payload, { withCredentials: true });
+      setShowForm(false); fetchData();
+    } catch (err) {
+      const d = err.response?.data?.detail;
+      setError(typeof d === 'string' ? d : Array.isArray(d) ? d.map(x => x.msg||x).join(', ') : 'Failed to save policy');
+    } finally { setSaving(false); }
+  };
+
+  const handleDelete = async (id) => {
+    try { await axios.delete(`${API}/health-policies/${id}`, { withCredentials: true }); fetchData(); }
+    catch { /* silent */ } finally { setDeleteConfirm(null); }
+  };
+
+  const previewNextDate = calcNextDate(form.start_date, form.payment_mode);
+  const typeColors = { Individual: 'badge-blue', Family: 'badge-green', Group: 'badge-purple' };
+
+  return (
+    <div className="space-y-6 page-enter">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h2 className="text-xl font-bold text-slate-50" style={{fontFamily:'Manrope,sans-serif'}}>Health Insurance Policies</h2>
+          <p className="text-slate-400 text-sm">{policies.length} policies</p>
+        </div>
+        <button onClick={openAdd} className="btn-primary" data-testid="add-health-policy-btn"><Plus size={16} /> Add Policy</button>
+      </div>
+
+      {/* Filters */}
+      <div className="flex flex-col sm:flex-row gap-3">
+        <div className="relative flex-1">
+          <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
+          <input className="form-input pl-9" placeholder="Customer name..." value={nameFilter} onChange={e => setNameFilter(e.target.value)} data-testid="health-customer-filter" />
+        </div>
+        <input className="form-input w-48" placeholder="Provider..." value={providerFilter} onChange={e => setProviderFilter(e.target.value)} data-testid="health-provider-filter" />
+        <select className="form-input w-44" value={modeFilter} onChange={e => setModeFilter(e.target.value)} data-testid="health-mode-filter">
+          <option value="">All Modes</option>
+          {PAYMENT_MODES.map(m => <option key={m} value={m}>{m}</option>)}
+        </select>
+      </div>
+
+      {/* Table */}
+      <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="data-table" data-testid="health-policies-table">
+            <thead>
+              <tr><th>Policy #</th><th>Customer</th><th>Provider</th><th>Plan</th><th>Type</th><th>Premium</th><th>Mode</th><th>Next Payment</th><th>Sum Assured</th><th>Actions</th></tr>
+            </thead>
+            <tbody>
+              {loading ? (
+                <tr><td colSpan={10} className="text-center py-10 text-slate-500">Loading...</td></tr>
+              ) : policies.length === 0 ? (
+                <tr><td colSpan={10} className="text-center py-10"><Heart className="mx-auto text-slate-700 mb-2" size={32} /><p className="text-slate-500 text-sm">No policies found</p></td></tr>
+              ) : policies.map(p => (
+                <tr key={p._id} data-testid={`health-policy-row-${p._id}`}>
+                  <td className="font-mono text-slate-200 text-sm">{p.policy_number}</td>
+                  <td className="font-medium">{p.customer_name}</td>
+                  <td>{p.provider}</td>
+                  <td className="max-w-[120px] truncate" title={p.plan_name}>{p.plan_name}</td>
+                  <td><span className={`badge ${typeColors[p.policy_type] || 'badge-slate'}`}>{p.policy_type}</span></td>
+                  <td>{fmtCurrency(p.premium)}</td>
+                  <td><span className="badge badge-slate">{p.payment_mode}</span></td>
+                  <td><span className="text-blue-300">{fmtDate(p.next_payment_date)}</span></td>
+                  <td>{fmtCurrency(p.sum_assured)}</td>
+                  <td>
+                    <div className="flex items-center gap-2">
+                      <button onClick={() => openEdit(p)} className="p-1.5 text-slate-400 hover:text-blue-400 hover:bg-blue-400/10 rounded transition-colors" data-testid={`edit-health-${p._id}`}><Edit2 size={15} /></button>
+                      <button onClick={() => setDeleteConfirm(p._id)} className="p-1.5 text-slate-400 hover:text-red-400 hover:bg-red-400/10 rounded transition-colors" data-testid={`delete-health-${p._id}`}><Trash2 size={15} /></button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Form Modal */}
+      {showForm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4" onClick={() => setShowForm(false)}>
+          <div className="absolute inset-0 bg-slate-950/80 backdrop-blur-sm" />
+          <div className="relative bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-3xl max-h-[90vh] overflow-y-auto shadow-2xl" onClick={e => e.stopPropagation()}>
+            <div className="flex items-center justify-between p-6 border-b border-slate-800">
+              <h3 className="text-lg font-semibold text-slate-100" style={{fontFamily:'Manrope,sans-serif'}}>{editing ? 'Edit Health Policy' : 'Add Health Insurance Policy'}</h3>
+              <button onClick={() => setShowForm(false)} className="text-slate-500 hover:text-slate-300"><X size={20} /></button>
+            </div>
+            {error && <div className="mx-6 mt-4 px-4 py-3 bg-red-500/10 border border-red-500/20 rounded-lg text-red-400 text-sm">{error}</div>}
+            <form onSubmit={handleSubmit} className="p-6 space-y-4" data-testid="health-policy-form">
+              <div>
+                <label className="form-label">Customer *</label>
+                <select name="customer_id" className="form-input" value={form.customer_id} onChange={handleChange} required data-testid="health-customer-select">
+                  <option value="">Select customer</option>
+                  {customers.map(c => <option key={c._id} value={c._id}>{c.first_name} {c.last_name} — {c.mobile}</option>)}
+                </select>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div><label className="form-label">Provider *</label><input name="provider" className="form-input" value={form.provider} onChange={handleChange} required data-testid="health-provider" /></div>
+                <div><label className="form-label">Plan Name *</label><input name="plan_name" className="form-input" value={form.plan_name} onChange={handleChange} required /></div>
+                <div><label className="form-label">Policy Number *</label><input name="policy_number" className="form-input" value={form.policy_number} onChange={handleChange} required data-testid="health-policy-number" /></div>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div><label className="form-label">Start Date *</label><input name="start_date" type="date" className="form-input" value={form.start_date} onChange={handleChange} required data-testid="health-start-date" /></div>
+                <div><label className="form-label">Premium (₹) *</label><input name="premium" type="number" min="0" step="0.01" className="form-input" value={form.premium} onChange={handleChange} required data-testid="health-premium" /></div>
+                <div>
+                  <label className="form-label">Payment Mode *</label>
+                  <select name="payment_mode" className="form-input" value={form.payment_mode} onChange={handleChange} required data-testid="health-payment-mode">
+                    {PAYMENT_MODES.map(m => <option key={m} value={m}>{m}</option>)}
+                  </select>
+                </div>
+              </div>
+              {previewNextDate && (
+                <div className="px-4 py-3 bg-blue-500/10 border border-blue-500/20 rounded-lg">
+                  <p className="text-blue-400 text-sm">Next Payment Date (calculated): <strong>{new Date(previewNextDate).toLocaleDateString('en-IN')}</strong></p>
+                </div>
+              )}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div><label className="form-label">Sum Assured (₹) *</label><input name="sum_assured" type="number" min="0" className="form-input" value={form.sum_assured} onChange={handleChange} required /></div>
+                <div>
+                  <label className="form-label">Policy Type *</label>
+                  <select name="policy_type" className="form-input" value={form.policy_type} onChange={handleChange} required data-testid="health-policy-type">
+                    {POLICY_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
+                  </select>
+                </div>
+                <div><label className="form-label">Insurance ID</label><input name="insurance_id" className="form-input" value={form.insurance_id} onChange={handleChange} /></div>
+              </div>
+              <div className="border-t border-slate-800 pt-4">
+                <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-3">Customer Policy Details</p>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div><label className="form-label">PAN</label><input name="pan" className="form-input uppercase" value={form.pan} onChange={handleChange} data-testid="health-pan" /></div>
+                  <div><label className="form-label">Mobile</label><input name="mobile" className="form-input" value={form.mobile} onChange={handleChange} /></div>
+                  <div><label className="form-label">Email</label><input name="email" type="email" className="form-input" value={form.email} onChange={handleChange} /></div>
+                </div>
+              </div>
+              <div className="flex gap-3 pt-2">
+                <button type="submit" disabled={saving} className="btn-primary" data-testid="save-health-policy-btn">
+                  {saving ? <span className="flex items-center gap-2"><span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />Saving...</span> : editing ? 'Update Policy' : 'Add Policy'}
+                </button>
+                <button type="button" onClick={() => setShowForm(false)} className="btn-secondary">Cancel</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {deleteConfirm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div className="absolute inset-0 bg-slate-950/80 backdrop-blur-sm" onClick={() => setDeleteConfirm(null)} />
+          <div className="relative bg-slate-900 border border-slate-800 rounded-xl p-6 max-w-sm w-full shadow-2xl">
+            <h3 className="text-slate-100 font-semibold mb-2">Delete Policy?</h3>
+            <p className="text-slate-400 text-sm mb-5">This action cannot be undone.</p>
+            <div className="flex gap-3">
+              <button onClick={() => handleDelete(deleteConfirm)} className="btn-primary bg-red-600 hover:bg-red-700" data-testid="confirm-delete-health">Delete</button>
+              <button onClick={() => setDeleteConfirm(null)} className="btn-secondary">Cancel</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
