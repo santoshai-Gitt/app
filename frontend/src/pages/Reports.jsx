@@ -1,5 +1,4 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import { Download, Filter, BarChart2, Search, RefreshCw } from 'lucide-react';
 
@@ -10,7 +9,6 @@ const fmtDate = (d) => d ? new Date(d).toLocaleDateString('en-IN') : '—';
 const fmtCurrency = (v) => v ? `₹${Number(v).toLocaleString('en-IN')}` : '—';
 
 export default function Reports() {
-  const navigate = useNavigate();
   const [policies, setPolicies] = useState([]);
   const [loading, setLoading] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -23,10 +21,8 @@ export default function Reports() {
       Object.entries(filters).forEach(([k, v]) => { if (v) p[k] = v; });
       const { data } = await axios.get(`${API}/reports/policies`, { params: p, withCredentials: true });
       setPolicies(data);
-    } catch (err) {
-      if (err.response?.status === 401 || err.response?.status === 403) navigate('/login');
-    } finally { setLoading(false); }
-  }, [filters, navigate]);
+    } catch (err) { /* global 401 interceptor handles auth failures */ } finally { setLoading(false); }
+  }, [filters]);
 
   useEffect(() => { fetchReports(); }, [fetchReports]);
 

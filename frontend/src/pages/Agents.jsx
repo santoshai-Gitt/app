@@ -1,5 +1,4 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import { Plus, Search, Edit2, Trash2, Users, X, RefreshCw, AlertCircle } from 'lucide-react';
 
@@ -17,7 +16,6 @@ function calcAge(dob) {
 }
 
 export default function Agents() {
-  const navigate = useNavigate();
   const [agents, setAgents] = useState([]);
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState('');
@@ -37,13 +35,9 @@ export default function Agents() {
       const { data } = await axios.get(`${API}/agents`, { params, withCredentials: true });
       setAgents(data);
     } catch (err) {
-      if (err.response?.status === 401 || err.response?.status === 403) {
-        navigate('/login');
-      } else {
-        setFetchError('Failed to load agents. Please try again.');
-      }
+      setFetchError('Failed to load agents. Please try again.');
     } finally { setLoading(false); }
-  }, [search, navigate]);
+  }, [search]);
 
   useEffect(() => { fetchAgents(); }, [fetchAgents]);
 
