@@ -175,6 +175,7 @@ class AgentCreateRequest(BaseModel):
 
 class AgentUpdateRequest(BaseModel):
     email: Optional[str] = None
+    password: Optional[str] = None
     first_name: Optional[str] = None
     middle_name: Optional[str] = None
     last_name: Optional[str] = None
@@ -187,6 +188,10 @@ class AgentUpdateRequest(BaseModel):
     reference_details: Optional[str] = None
     notes: Optional[str] = None
     is_active: Optional[bool] = None
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str
+    new_password: str
 
 class CustomerCreateRequest(BaseModel):
     first_name: str
@@ -258,6 +263,16 @@ async def logout(response: Response):
 async def get_me(current_user: dict = Depends(get_current_user)):
     return current_user
 
+@api_router.post("/auth/change-password")
+async def change_password(req: ChangePasswordRequest, current_user: dict = Depends(get_current_user)):
+    if len(req.new_password) < 6:
+        raise HTTPException(status_code=400, detail="New password must be at least 6 characters")
+    user = await db.users.find_one({"_id": ObjectId(current_user["_id"])})
+    if not verify_password(req.current_password, user.get("password_hash", "")):
+        raise HTTPException(status_code=400, detail="Current password is incorrect")
+    await db.users.update_one({"_id": ObjectId(current_user["_id"])}, {"$set": {"password_hash": hash_password(req.new_password)}})
+    return {"message": "Password changed successfully"}
+
 # ── AGENT ROUTES (Admin only) ─────────────────────────────────
 @api_router.get("/agents")
 async def list_agents(search: Optional[str] = None, city: Optional[str] = None, current_user: dict = Depends(require_admin)):
@@ -310,6 +325,9 @@ async def update_agent(agent_id: str, req: AgentUpdateRequest, current_user: dic
     update_data = req.model_dump(exclude_none=True)
     if update_data.get("dob"):
         update_data["age"] = calculate_age(update_data["dob"])
+    # Hash password if provided by admin
+    if update_data.get("password"):
+        update_data["password_hash"] = hash_password(update_data.pop("password"))
     await db.users.update_one({"_id": ObjectId(agent_id)}, {"$set": update_data})
     updated = await db.users.find_one({"_id": ObjectId(agent_id)}, {"password_hash": 0})
     updated["_id"] = str(updated["_id"])

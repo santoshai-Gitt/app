@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import axios from 'axios';
-import { Plus, Search, Edit2, Trash2, Heart, X } from 'lucide-react';
+import { Plus, Search, Edit2, Trash2, Heart, X, Printer } from 'lucide-react';
+import PolicyPrintModal from '@/components/PolicyPrintModal';
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 const PAYMENT_MODES = ['Monthly', 'Quarterly', 'Half-Yearly', 'Yearly'];
@@ -35,6 +36,7 @@ export default function HealthInsurance() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [deleteConfirm, setDeleteConfirm] = useState(null);
+  const [printPolicy, setPrintPolicy] = useState(null);
 
   const fetchData = useCallback(async () => {
     setLoading(true);
@@ -128,6 +130,7 @@ export default function HealthInsurance() {
                   <td>{fmtCurrency(p.sum_assured)}</td>
                   <td>
                     <div className="flex items-center gap-2">
+                      <button onClick={() => setPrintPolicy(p)} className="p-1.5 text-slate-400 hover:text-emerald-400 hover:bg-emerald-400/10 rounded transition-colors" title="Print Policy Summary" data-testid={`print-health-${p._id}`}><Printer size={15} /></button>
                       <button onClick={() => openEdit(p)} className="p-1.5 text-slate-400 hover:text-blue-400 hover:bg-blue-400/10 rounded transition-colors" data-testid={`edit-health-${p._id}`}><Edit2 size={15} /></button>
                       <button onClick={() => setDeleteConfirm(p._id)} className="p-1.5 text-slate-400 hover:text-red-400 hover:bg-red-400/10 rounded transition-colors" data-testid={`delete-health-${p._id}`}><Trash2 size={15} /></button>
                     </div>
@@ -218,6 +221,15 @@ export default function HealthInsurance() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Print Modal */}
+      {printPolicy && (
+        <PolicyPrintModal
+          policy={printPolicy}
+          policyType="Health"
+          onClose={() => setPrintPolicy(null)}
+        />
       )}
     </div>
   );

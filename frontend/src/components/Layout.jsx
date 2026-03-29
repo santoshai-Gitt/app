@@ -4,8 +4,9 @@ import { useAuth } from '@/contexts/AuthContext';
 import axios from 'axios';
 import {
   LayoutDashboard, Users, UserCheck, Shield, Heart, BarChart2,
-  LogOut, Bell, Menu, X, ChevronDown, Clock, AlertTriangle, CheckCircle2, ShieldCheck
+  LogOut, Bell, Menu, X, Clock, AlertTriangle, CheckCircle2, ShieldCheck, KeyRound
 } from 'lucide-react';
+import ChangePasswordModal from '@/components/ChangePasswordModal';
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 
@@ -25,6 +26,7 @@ export default function Layout() {
   const [notifications, setNotifications] = useState([]);
   const [showNotifications, setShowNotifications] = useState(false);
   const [showUserMenu, setShowUserMenu] = useState(false);
+  const [showChangePassword, setShowChangePassword] = useState(false);
   const notifRef = useRef(null);
   const userRef = useRef(null);
 
@@ -117,6 +119,9 @@ export default function Layout() {
         <button onClick={handleLogout} className="sidebar-link w-full" data-testid="logout-btn">
           <LogOut size={17} /><span>Logout</span>
         </button>
+        <button onClick={() => setShowChangePassword(true)} className="sidebar-link w-full" data-testid="change-password-btn">
+          <KeyRound size={17} /><span>Change Password</span>
+        </button>
       </div>
     </div>
   );
@@ -206,6 +211,11 @@ export default function Layout() {
           <Outlet />
         </main>
       </div>
+
+      {/* Change Password Modal */}
+      {showChangePassword && (
+        <ChangePasswordModal onClose={() => setShowChangePassword(false)} />
+      )}
     </div>
   );
 }
